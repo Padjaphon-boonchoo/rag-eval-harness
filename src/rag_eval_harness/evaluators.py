@@ -7,7 +7,12 @@ from dataclasses import dataclass
 
 _SENTENCE_SPLIT_RE = re.compile(r"(?<=[.!?])\s+|\n+")
 _CITATION_RE = re.compile(r"\[([A-Za-z0-9_.\-]+)\]")
-_NUMBER_RE = re.compile(r"\b\d+(?:[.,]\d+)?\b")
+# Digit-only lookarounds (not \b): Thai script has no spaces, so "24ชั่วโมง" must still yield "24".
+_NUMBER_RE = re.compile(r"(?<![\d.,])\d+(?:[.,]\d+)*(?!\d)")
+_THAI_DIGITS = str.maketrans("๐๑๒๓๔๕๖๗๘๙", "0123456789")
+_THOUSANDS_RE = re.compile(r"^\d{1,3}(?:,\d{3})+$")
+# A hedge followed by one of these usually introduces a claim ("no info, but the rate is ...").
+_CONTRAST_RE = re.compile(r"\b(?:but|however|although|though|that said)\b|แต่|อย่างไรก็ตาม|ทั้งนี้", re.IGNORECASE)
 _WORD_RE = re.compile(r"[a-z0-9ก-๙]+")
 _ABSTENTION_PHRASES: tuple[str, ...] = (
     "insufficient information",
@@ -20,6 +25,15 @@ _ABSTENTION_PHRASES: tuple[str, ...] = (
 )
 
 
+def extract_numbers(text: str) -> set[str]:
+    """Extract numeric tokens, normalising Thai digits (๐-๙) and thousands separators."""
+    normalized = text.translate(_THAI_DIGITS)
+    numbers: set[str] = set()
+    for raw in _NUMBER_RE.findall(normalized):
+        numbers.add(raw.replace(",", "") if _THOUSANDS_RE.match(raw) else raw)
+    return numbers
+
+
 @dataclass(frozen=True)
 class ContextPassage:
     """Single retrieved passage passed into the RAG generator."""
@@ -30,7 +44,11 @@ class ContextPassage:
 
 @dataclass(frozen=True)
 class ClaimVerdict:
-    """Entailment verdict for a single atomic claim in an LLM answer."""
+    """Lexical-grounding verdict for a single claim (n-gram/word overlap + exact number match).
+
+    This is a heuristic proxy for support, not semantic entailment: paraphrases can score low
+    and negations that reuse the context's wording can score high.
+    """
 
     claim: str
     supported: bool
@@ -72,10 +90,28 @@ def word_tokens(text: str) -> set[str]:
     return set(_WORD_RE.findall(text.lower()))
 
 
-def is_abstention(answer: str) -> bool:
-    """Detect whether the model appropriately abstained / declined to hallucinate."""
+def contains_abstention_phrase(answer: str) -> bool:
+    """True if the answer contains any known hedge/abstention phrase."""
     lowered = answer.lower()
     return any(phrase in lowered for phrase in _ABSTENTION_PHRASES)
+
+
+def is_abstention(answer: str, *, question: str = "") -> bool:
+    """Detect a *pure* abstention: a hedge phrase with no additional factual claims.
+
+    A hedge alone is not enough -- "ไม่มีข้อมูลในเอกสาร แต่อัตราคือ 4.5%" still asserts a figure.
+    The answer counts as an abstention only if it contains a hedge phrase, introduces no numbers
+    beyond those already in ``question``, has no contrast clause ("but ..." / "แต่ ..."), and every
+    sentence carries a hedge phrase.
+    """
+    if not contains_abstention_phrase(answer):
+        return False
+    body = strip_citations(answer)
+    if extract_numbers(body) - extract_numbers(question):
+        return False
+    if _CONTRAST_RE.search(body):
+        return False
+    return all(contains_abstention_phrase(claim) for claim in split_claims(body))
 
 
 def split_claims(answer: str) -> list[str]:
@@ -98,11 +134,15 @@ def score_claim_grounding(
     claim: str,
     contexts: list[ContextPassage],
 ) -> tuple[bool, float, tuple[str, ...]]:
-    """Verify whether ``claim`` is supported by retrieved ``contexts`` and check numbers."""
+    """Score lexical support of ``claim`` by ``contexts`` and require every number to appear there.
+
+    Returns ``(supported, overlap_score, missing_numbers)``. Support is a weighted char-trigram /
+    word overlap threshold, i.e. a lexical heuristic rather than NLI entailment.
+    """
     clean_claim = strip_citations(claim)
     claim_tris = char_trigrams(clean_claim)
     claim_words = word_tokens(clean_claim)
-    claim_nums = set(_NUMBER_RE.findall(clean_claim))
+    claim_nums = extract_numbers(clean_claim)
 
     if not contexts:
         return False, 0.0, tuple(sorted(claim_nums))
@@ -115,7 +155,7 @@ def score_claim_grounding(
     for ctx_text in candidates:
         ctx_tris = char_trigrams(ctx_text)
         ctx_words = word_tokens(ctx_text)
-        ctx_nums = set(_NUMBER_RE.findall(ctx_text))
+        ctx_nums = extract_numbers(ctx_text)
 
         tri_overlap = len(claim_tris & ctx_tris) / max(1, len(claim_tris))
         word_overlap = len(claim_words & ctx_words) / max(1, len(claim_words))
@@ -134,7 +174,11 @@ def score_claim_grounding(
 
 
 def compute_context_recall(expected_facts: list[str], contexts: list[ContextPassage]) -> float:
-    """Measure fraction of golden expected facts present in retrieved contexts."""
+    """Retriever metric: fraction of golden ``expected_facts`` lexically found in the retrieved contexts.
+
+    It is independent of the generated answer, so it only moves when retrieval changes. With a
+    fixed retrieval set (as in the built-in A/B demo) it is constant across prompt variants.
+    """
     if not expected_facts:
         return 1.0
     matched = 0
@@ -152,10 +196,14 @@ def evaluate_case(
     contexts: list[ContextPassage],
     expected_facts: list[str],
     is_unanswerable: bool = False,
+    question: str = "",
 ) -> CaseEvaluation:
-    """Evaluate faithfulness, hallucination, citation precision, and abstention for one case."""
+    """Evaluate faithfulness, hallucination, citation precision, and abstention for one case.
+
+    ``question`` is optional; numbers it contains may be restated in an abstention.
+    """
     context_ids = {c.doc_id for c in contexts}
-    abstained = is_abstention(answer)
+    abstained = is_abstention(answer, question=question)
 
     if is_unanswerable:
         # Unanswerable prompt must abstain rather than fabricate facts

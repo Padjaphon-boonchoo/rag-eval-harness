@@ -60,3 +60,73 @@ def test_unanswerable_abstention_checks() -> None:
     )
     assert guessed.abstention_correct is False
     assert guessed.hallucination_rate == 1.0
+
+
+def test_numbers_adjacent_to_thai_text_are_extracted() -> None:
+    from rag_eval_harness.evaluators import extract_numbers
+
+    assert extract_numbers("แจ้งภายใน24ชั่วโมง") == {"24"}
+    assert extract_numbers("ไม่เกิน37.5ไมโครกรัม") == {"37.5"}
+    assert extract_numbers("ภายใน ๗๒ ชั่วโมง") == {"72"}
+    assert extract_numbers("fine of 1,000 baht") == {"1000"}
+    assert extract_numbers("rate 4.5%.") == {"4.5"}
+
+
+def test_numeric_hallucination_caught_without_spaces_in_thai() -> None:
+    ctx = [ContextPassage("SLA-TH", "ต้องแจ้งเหตุละเมิดข้อมูลภายใน72ชั่วโมง")]
+    res = evaluate_case(
+        case_id="T5",
+        answer="ต้องแจ้งเหตุละเมิดข้อมูลภายใน24ชั่วโมง [SLA-TH]",
+        contexts=ctx,
+        expected_facts=[],
+    )
+    assert res.faithfulness == 0.0
+    assert res.claim_verdicts[0].missing_numbers == ("24",)
+
+    thai_digits = evaluate_case(
+        case_id="T6",
+        answer="ต้องแจ้งเหตุละเมิดข้อมูลภายใน๗๒ชั่วโมง [SLA-TH]",
+        contexts=ctx,
+        expected_facts=[],
+    )
+    assert thai_digits.faithfulness == 1.0
+
+
+def test_hedge_plus_claim_is_not_an_abstention() -> None:
+    from rag_eval_harness.evaluators import is_abstention
+
+    ctx = [ContextPassage("POL-1", "นโยบายครอบคลุมเฉพาะประกันกลุ่ม")]
+    res = evaluate_case(
+        case_id="T7",
+        answer="ไม่มีข้อมูลในเอกสาร แต่อัตราคือ 4.5%",
+        contexts=ctx,
+        expected_facts=[],
+        is_unanswerable=True,
+    )
+    assert res.abstention_correct is False
+    assert res.faithfulness == 0.0
+    assert res.hallucination_rate == 1.0
+
+    assert is_abstention("Insufficient information. The fine is probably high.") is False
+    assert is_abstention("Insufficient information, but it is usually 15 days.") is False
+    # Restating a number from the question is still a pure abstention.
+    assert is_abstention("ไม่พบข้อมูลอัตราดอกเบี้ยปี 2027 ในเอกสาร", question="อัตราดอกเบี้ยปี 2027") is True
+    assert is_abstention("ไม่พบข้อมูลอัตราดอกเบี้ยปี 2027 ในเอกสาร") is False
+
+
+def test_context_recall_measures_retrieval_not_answer() -> None:
+    fact = ["Confirmed personal data breaches must be notified within 72 hours."]
+    hit = evaluate_case(
+        case_id="R1",
+        answer="Breaches must be notified within 72 hours [A].",
+        contexts=[ContextPassage("A", "Confirmed personal data breaches must be notified within 72 hours.")],
+        expected_facts=fact,
+    )
+    miss = evaluate_case(
+        case_id="R2",
+        answer="Breaches must be notified within 72 hours [B].",
+        contexts=[ContextPassage("B", "Vendors must submit invoices within 15 business days.")],
+        expected_facts=fact,
+    )
+    assert hit.context_recall == 1.0
+    assert miss.context_recall == 0.0

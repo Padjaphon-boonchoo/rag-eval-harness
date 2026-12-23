@@ -131,6 +131,7 @@ with tab_sandbox:
             contexts=list(g_case.contexts),
             expected_facts=list(g_case.expected_facts),
             is_unanswerable=g_case.is_unanswerable,
+            question=g_case.question,
         )
         st.write(
             f"Faithfulness: **{res.faithfulness:.2f}** | Hallucination: **{res.hallucination_rate:.2f}** | "
