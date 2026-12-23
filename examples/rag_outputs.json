@@ -1,0 +1,30 @@
+[
+  {
+    "case_id": "SLA-01",
+    "question": "How quickly must a confirmed personal data breach be notified?",
+    "contexts": [
+      {"doc_id": "SEC-SLA-04", "text": "Confirmed personal data breaches must be notified within 72 hours."}
+    ],
+    "answer": "Confirmed personal data breaches must be notified within 72 hours [SEC-SLA-04].",
+    "expected_facts": ["Confirmed personal data breaches must be notified within 72 hours."]
+  },
+  {
+    "case_id": "PM25-01",
+    "question": "ค่ามาตรฐาน PM2.5 เฉลี่ย 24 ชั่วโมงคือเท่าไร",
+    "contexts": [
+      {"doc_id": "ENV-2023", "text": "ค่ามาตรฐานฝุ่นละออง PM2.5 เฉลี่ย 24ชั่วโมง ไม่เกิน 37.5 ไมโครกรัมต่อลูกบาศก์เมตร"}
+    ],
+    "answer": "ค่ามาตรฐานฝุ่นละออง PM2.5 เฉลี่ย 24ชั่วโมง ไม่เกิน 37.5 ไมโครกรัมต่อลูกบาศก์เมตร [ENV-2023]",
+    "expected_facts": ["ค่ามาตรฐานฝุ่นละออง PM2.5 เฉลี่ย 24ชั่วโมง ไม่เกิน 37.5 ไมโครกรัมต่อลูกบาศก์เมตร"]
+  },
+  {
+    "case_id": "LOAN-01",
+    "question": "อัตราดอกเบี้ยเงินกู้ฉุกเฉินปี 2027 คือเท่าไร",
+    "contexts": [
+      {"doc_id": "POLICY-2026", "text": "นโยบายสวัสดิการพนักงานปี 2026 ครอบคลุมค่ารักษาพยาบาลผู้ป่วยนอกและประกันกลุ่มเท่านั้น"}
+    ],
+    "answer": "ไม่มีข้อมูลในเอกสารที่ให้มา จึงไม่สามารถตอบได้จากบริบท",
+    "expected_facts": [],
+    "is_unanswerable": true
+  }
+]

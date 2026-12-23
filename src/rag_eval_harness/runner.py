@@ -61,6 +61,7 @@ def evaluate_variant(
                 contexts=list(item.contexts),
                 expected_facts=list(item.expected_facts),
                 is_unanswerable=item.is_unanswerable,
+                question=item.question,
             )
         )
 
@@ -102,7 +103,11 @@ def run_ab_demo(
     min_citation_precision: float = 0.90,
     max_hallucination_rate: float = 0.15,
 ) -> dict[str, Any]:
-    """Compare prompt_a_baseline vs prompt_b_strict_grounded across the golden dataset."""
+    """Compare prompt_a_baseline vs prompt_b_strict_grounded across the golden dataset.
+
+    Simulated demo: both variants' answers are hand-written strings in
+    ``datasets.PROMPT_VARIANT_OUTPUTS`` that illustrate failure modes; no LLM is called.
+    """
     rep_a = evaluate_variant(
         "prompt_a_baseline",
         PROMPT_VARIANT_OUTPUTS["prompt_a_baseline"],
@@ -118,6 +123,7 @@ def run_ab_demo(
         max_hallucination_rate=max_hallucination_rate,
     )
     return {
+        "data_source": "simulated: hand-written answers from datasets.PROMPT_VARIANT_OUTPUTS (no LLM called)",
         "prompt_a_baseline": rep_a.to_dict(include_cases=False),
         "prompt_b_strict_grounded": rep_b.to_dict(include_cases=False),
         "faithfulness_delta_pp": round((rep_b.mean_faithfulness - rep_a.mean_faithfulness) * 100, 2),
@@ -126,13 +132,49 @@ def run_ab_demo(
     }
 
 
+class RecordValidationError(ValueError):
+    """Raised when an external RAG output record does not match the documented schema."""
+
+
+def _validate_record(idx: int, rec: Any) -> None:
+    """Check one record against the schema documented in README / examples/rag_outputs.json."""
+    where = f"record[{idx}]"
+    if not isinstance(rec, dict):
+        raise RecordValidationError(f"{where}: expected a JSON object, got {type(rec).__name__}.")
+    if "case_id" in rec:
+        where = f"{where} (case_id={rec['case_id']!r})"
+    if not isinstance(rec.get("answer"), str):
+        raise RecordValidationError(f"{where}: 'answer' is required and must be a string.")
+    contexts = rec.get("contexts", [])
+    if not isinstance(contexts, list):
+        raise RecordValidationError(f"{where}: 'contexts' must be a list of {{doc_id, text}} objects.")
+    for c_idx, ctx in enumerate(contexts):
+        if not isinstance(ctx, dict) or not isinstance(ctx.get("doc_id"), str) or not isinstance(ctx.get("text"), str):
+            raise RecordValidationError(
+                f"{where}: contexts[{c_idx}] must be an object with string fields 'doc_id' and 'text'."
+            )
+    facts = rec.get("expected_facts", [])
+    if not isinstance(facts, list) or not all(isinstance(f, str) for f in facts):
+        raise RecordValidationError(f"{where}: 'expected_facts' must be a list of strings.")
+    if "is_unanswerable" in rec and not isinstance(rec["is_unanswerable"], bool):
+        raise RecordValidationError(f"{where}: 'is_unanswerable' must be true or false.")
+
+
 def evaluate_custom_records(records: list[dict[str, Any]], *, variant_name: str = "custom") -> SuiteReport:
-    """Evaluate external JSON RAG outputs containing case_id, question, contexts, answer."""
+    """Evaluate external RAG outputs.
+
+    Each record: ``answer`` (str, required), ``contexts`` (list of ``{doc_id, text}``), and optional
+    ``case_id``, ``question``, ``expected_facts`` (list[str]), ``is_unanswerable`` (bool).
+    Raises :class:`RecordValidationError` with the offending record index on malformed input.
+    """
+    if not isinstance(records, list):
+        raise RecordValidationError("Input must be a JSON array of records.")
     dataset: list[GoldenRAGCase] = []
     answers: dict[str, str] = {}
     for idx, rec in enumerate(records):
+        _validate_record(idx, rec)
         cid = str(rec.get("case_id") or f"CASE-{idx + 1}")
-        contexts = tuple(ContextPassage(doc_id=str(c["doc_id"]), text=str(c["text"])) for c in rec.get("contexts", []))
+        contexts = tuple(ContextPassage(doc_id=c["doc_id"], text=c["text"]) for c in rec.get("contexts", []))
         dataset.append(
             GoldenRAGCase(
                 case_id=cid,

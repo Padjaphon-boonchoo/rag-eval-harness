@@ -65,3 +65,54 @@ def test_streamlit_matrix_ui() -> None:
     at.run()
     assert not at.exception
     assert len(at.dataframe) >= 2
+
+
+def test_example_rag_outputs_file_evaluates() -> None:
+    import json
+
+    example = Path(__file__).resolve().parent.parent / "examples" / "rag_outputs.json"
+    report = evaluate_custom_records(json.loads(example.read_text(encoding="utf-8")), variant_name="example")
+    assert report.cases_evaluated == 3
+    assert report.gate_passed is True
+
+
+def test_malformed_records_raise_clear_errors() -> None:
+    import pytest
+
+    from rag_eval_harness.runner import RecordValidationError
+
+    with pytest.raises(RecordValidationError, match=r"record\[0\].*contexts\[0\].*doc_id"):
+        evaluate_custom_records([{"case_id": "X", "answer": "a", "contexts": [{"text": "no id"}]}])
+    with pytest.raises(RecordValidationError, match=r"record\[0\].*'answer' is required"):
+        evaluate_custom_records([{"contexts": []}])
+    with pytest.raises(RecordValidationError, match="JSON array"):
+        evaluate_custom_records({"answer": "x"})  # type: ignore[arg-type]
+
+    with TestClient(create_app()) as client:
+        bad = client.post("/v1/evaluate-batch", json={"records": [{"answer": "a", "contexts": [{"doc_id": "D"}]}]})
+        assert bad.status_code == 422
+        assert "text" in bad.json()["detail"]
+
+
+def test_cli_evaluate_reports_invalid_input(tmp_path: Path, monkeypatch, capsys) -> None:
+    import sys
+
+    import pytest
+
+    from rag_eval_harness import cli
+
+    bad = tmp_path / "bad.json"
+    bad.write_text('[{"answer": "x", "contexts": [{"doc_id": "D"}]}]', encoding="utf-8")
+    monkeypatch.setattr(sys, "argv", ["rag-eval", "evaluate", "--input", str(bad)])
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert "contexts[0]" in str(exc.value.code)
+
+    monkeypatch.setattr(sys, "argv", ["rag-eval", "evaluate", "--input", str(tmp_path / "missing.json")])
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert "not found" in str(exc.value.code)
+
+
+def test_ab_demo_is_labelled_simulated() -> None:
+    assert run_ab_demo()["data_source"].startswith("simulated")

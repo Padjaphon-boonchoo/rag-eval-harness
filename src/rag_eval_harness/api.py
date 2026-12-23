@@ -4,13 +4,13 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import FastAPI
+from fastapi import FastAPI, HTTPException, status
 from pydantic import BaseModel, Field
 
 from rag_eval_harness import __version__
 from rag_eval_harness.datasets import GOLDEN_DATASET, PROMPT_VARIANT_OUTPUTS
 from rag_eval_harness.evaluators import ContextPassage, evaluate_case
-from rag_eval_harness.runner import evaluate_custom_records, evaluate_variant, run_ab_demo
+from rag_eval_harness.runner import RecordValidationError, evaluate_custom_records, evaluate_variant, run_ab_demo
 
 
 class PassagePayload(BaseModel):
@@ -28,6 +28,7 @@ class EvaluateSingleRequest(BaseModel):
     contexts: list[PassagePayload]
     expected_facts: list[str] = Field(default_factory=list)
     is_unanswerable: bool = False
+    question: str = ""
 
 
 class EvaluateBatchRequest(BaseModel):
@@ -75,6 +76,7 @@ def create_app() -> FastAPI:
             contexts=[ContextPassage(p.doc_id, p.text) for p in payload.contexts],
             expected_facts=payload.expected_facts,
             is_unanswerable=payload.is_unanswerable,
+            question=payload.question,
         )
         return {
             "case_id": res.case_id,
@@ -98,7 +100,10 @@ def create_app() -> FastAPI:
 
     @app.post("/v1/evaluate-batch", tags=["evaluation"])
     def eval_batch(payload: EvaluateBatchRequest) -> dict[str, Any]:
-        report = evaluate_custom_records(payload.records, variant_name=payload.variant_name)
+        try:
+            report = evaluate_custom_records(payload.records, variant_name=payload.variant_name)
+        except RecordValidationError as exc:
+            raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(exc)) from exc
         return report.to_dict(include_cases=False)
 
     @app.get("/v1/variant/{variant_name}", tags=["benchmark"])
